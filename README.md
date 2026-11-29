@@ -8,7 +8,7 @@
 ![License](https://img.shields.io/badge/license-Unlicense-green)
 ![Platform](https://img.shields.io/badge/platform-Linux%20x86__64-blue)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
-[![Energy: A](https://img.shields.io/badge/energy-A-008700)](https://github.com/isene/grade#grades-measured)
+[![Energy class A](https://raw.githubusercontent.com/isene/grade/HEAD/badges/A.svg "Energy class A")](https://github.com/isene/grade#grades-measured)
 
 X11 display server written in x86_64 Linux assembly. No libc, no
 toolkits, no FreeType, no Mesa, no Xlib. Just NASM source, direct
