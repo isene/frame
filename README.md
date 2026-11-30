@@ -482,6 +482,12 @@ git clone https://github.com/isene/frame.git && cd frame && makepkg -si
 ```
 
 
+## Energy
+
+The energy badge at the top works like the label on a fridge.
+[grade](https://github.com/isene/grade#grades-measured) measured frame while nobody used the laptop. It used 0.6 mW, which is class A.
+The classes run from A, under 1 mW, to G, over 300 mW.
+
 ## License
 
 [Unlicense](https://unlicense.org/) - public domain.
