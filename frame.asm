@@ -1587,6 +1587,8 @@ xv_fmt_yv12:
     times 23 db 0                            ; pad to 128
 str_xi_pointer:     db "Virtual core pointer"      ; 20 bytes
 str_xi_keyboard:    db "Virtual core keyboard"     ; 21 bytes
+str_xi_mouse:       db "frame mouse"               ; 11 bytes
+str_xi_keys:        db "frame keyboard"            ; 14 bytes
 str_rel_x:          db "Rel X"
 str_rel_y:          db "Rel Y"
 str_rel_vscroll:    db "Rel Vert Scroll"
@@ -2176,7 +2178,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.66", 10
+version_str:        db "frame 0.1.67", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -9839,7 +9841,8 @@ handle_xinput:
 ; pointer (id 2): button class (7 buttons), valuators x, y, vertical and
 ; horizontal scroll, and a scroll class for each (XI 2.1) so toolkits scroll
 ; by the touchpad's pixels instead of whole wheel clicks. Master keyboard
-; (id 3): key class listing keycodes 8..255. Offsets are fixed; total 1364
+; (id 3): key class listing keycodes 8..255. Then a mouse (id 4) and a
+; keyboard (id 5) under them, with no classes. Offsets are fixed; total 1416
 ; bytes. r12 = base.
 .xi_query_device:
     push rbx
@@ -9857,11 +9860,11 @@ handle_xinput:
     call atom_lookup
     mov r14d, eax                             ; "Rel Y" atom
     mov edi, ebx
-    mov esi, 1364
+    mov esi, 1416
     call xkb_reply_zero                       ; zeroes, header (type/seq/length=333)
     mov r12, rdi                              ; reply base
     mov byte [r12 + 1], 0                     ; RepType
-    mov word [r12 + 8], 2                     ; num_devices
+    mov word [r12 + 8], 4                     ; num_devices
 
     ; --- Device 1: master pointer (id 2) at +32 ---
     mov word [r12 + 32], 2                    ; deviceid
@@ -9945,6 +9948,29 @@ handle_xinput:
     inc eax
     cmp eax, X_MAX_KEYCODE + 1                ; 256 → writes 8..255 (248 keys)
     jb .xiqd_kc
+
+    ; Two physical devices under the two main ones. GTK counts a seat's
+    ; pointing devices from these, so with none a page is told "no mouse"
+    ; (hover: none) and YouTube stops sending video after a minute. They
+    ; carry no classes: events still name the main devices as their source.
+    mov word [r12 + 1364], 4                  ; deviceid
+    mov word [r12 + 1366], 3                  ; use = SlavePointer
+    mov word [r12 + 1368], 2                  ; attachment = main pointer
+    mov word [r12 + 1372], 11                 ; name_len
+    mov byte [r12 + 1374], 1                  ; enabled
+    lea rsi, [str_xi_mouse]
+    lea rdi, [r12 + 1376]
+    mov ecx, 11
+    rep movsb
+    mov word [r12 + 1388], 5                  ; deviceid
+    mov word [r12 + 1390], 4                  ; use = SlaveKeyboard
+    mov word [r12 + 1392], 3                  ; attachment = main keyboard
+    mov word [r12 + 1396], 14                 ; name_len
+    mov byte [r12 + 1398], 1                  ; enabled
+    lea rsi, [str_xi_keys]
+    lea rdi, [r12 + 1400]
+    mov ecx, 14
+    rep movsb
 
     mov edi, r15d                             ; fd
     mov rax, SYS_WRITE

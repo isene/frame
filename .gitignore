@@ -24,3 +24,4 @@ pkgroot/
 !/test/id-reuse.c
 !/test/regrab.c
 !/test/close-flash.c
+!/test/xi-devices.c

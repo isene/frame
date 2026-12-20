@@ -37,6 +37,7 @@ gcc -O1 -o "$T/fill-over" "$here/fill-over.c" -lXrender -lX11 || exit 1
 gcc -O1 -o "$T/print-grab" "$here/print-grab.c" -lX11 || exit 1
 gcc -O1 -o "$T/dri3-copy" "$here/dri3-copy.c" -lxcb -l:libxcb-dri3.so.0 || exit 1
 gcc -O1 -o "$T/close-flash" "$here/close-flash.c" -lX11 || exit 1
+gcc -O1 -o "$T/xi-devices" "$here/xi-devices.c" -lXi -lX11 || exit 1
 gcc -O1 -o "$T/layer" "$here/layer.c" -lxcb -l:libxcb-dri3.so.0 -l:libxcb-present.so.0 -l:libxcb-shm.so.0 || exit 1
 mkfifo "$T/pad"
 printf 'keymap = no\ndirect_scanout = 2\n' > "$T/home/.framerc"   # caps-lock types AltGr+e = euro sign
@@ -203,6 +204,12 @@ echo "== v0.1.66: closing an app goes straight to the next tab"
 is "one paint, and it shows the terminal" \
    "$("$T/close-flash" $FPID "$T/frame.log")" "paints 1, then 00ff00"
 rm -f /tmp/frame${D}_*.raw
+
+# The device list had only the two main devices. GTK counts a seat's mice
+# from the ones under them, found none, and WebKit told every page "no
+# mouse": YouTube stopped sending video after a minute (2026-12-20).
+echo "== v0.1.67: the device list has a mouse and a keyboard"
+is "one of each under the two main devices" "$("$T/xi-devices")" "devices 4, mice 1, keyboards 1"
 
 # Mesa copies a GL window into a buffer it handed frame through DRI3 (a
 # front buffer). frame had mapped that buffer read-only, so the copy crashed
