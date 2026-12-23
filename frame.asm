@@ -2178,7 +2178,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.67", 10
+version_str:        db "frame 0.1.68", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -31909,7 +31909,8 @@ present_tick:
 
 ; ----------------------------------------------------------------------------
 ; pr_tick_left — eax = ms until GL frames waiting for a vblank get one from
-; the clock (nothing flips). The deadline is set once, when the wait starts.
+; the clock (nothing flips). The deadline is set once, when the wait starts:
+; 16 ms after the last clock tick, or now if that has passed.
 ; A 16 ms timeout restarted on every wakeup never ran out while a touchpad
 ; reported every 7 ms, so gaze got no frame for as long as a scroll lasted.
 ; pr_tick_check — after any wakeup: tick them once that deadline has passed.
@@ -31919,7 +31920,10 @@ pr_tick_left:
     mov rdx, [pr_tick_due]
     test rdx, rdx
     jnz .ptl_have
-    lea rdx, [rax + 16]
+    mov rdx, [pr_last_tick]                  ; 16 ms after the last clock tick,
+    add rdx, 16                              ; not after this wait began: a
+    cmp rdx, rax                             ; client that draws for 4 ms then
+    cmovb rdx, rax                           ; got 50 frames a second, not 62
     mov [pr_tick_due], rdx
 .ptl_have:
     sub rdx, rax
@@ -31939,6 +31943,7 @@ pr_tick_check:
     call now_mono_ms
     cmp rax, [pr_tick_due]
     jb .ptc_ret
+    mov [pr_last_tick], rax
     call present_tick
 .ptc_ret:
     ret
