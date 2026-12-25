@@ -420,6 +420,8 @@ cfg_shake_find:     resd 1                 ; 0 = off
 ; framerc `beam = N`: its first picture takes N ms to appear (0 = off).
 ; Off, the only cost is one test at a window's first paint.
 cfg_beam:           resd 1                 ; ms, 0 = off
+cfg_hz:             resd 1                 ; ~/.framerc refresh: the rate clients are told
+cfg_tick_ms:        resd 1                 ; 1000 / cfg_hz: the clock tick for GL frames
 beam_win:           resd 1                 ; the window beaming in (0 = none)
 beam_start:         resq 1                 ; now_mono_ms when it began
 beam_s:             resd 1                 ; this frame's threshold (beam_row)
@@ -2178,7 +2180,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.68", 10
+version_str:        db "frame 0.1.69", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -8978,7 +8980,8 @@ handle_vidmode:
     mov esi, 52
     call xkb_reply_zero
     mov byte [rdi + 1], 0
-    mov dword [rdi + 8], 148500               ; dotclock, kHz
+    imul eax, [cfg_hz], 2475                  ; 2200 x 1125 x the rate, in kHz
+    mov [rdi + 8], eax                        ; dotclock
     mov ax, [screen_w]
     mov [rdi + 12], ax                        ; hdisplay
     mov word [rdi + 14], 2008                 ; hsyncstart
@@ -9111,7 +9114,8 @@ handle_randr:
     mov word [rdi + 20], 1                   ; nSizes
     mov word [rdi + 22], 0                   ; sizeID
     mov word [rdi + 24], 1                   ; rotation = Rotate_0
-    mov word [rdi + 26], 60                  ; rate
+    mov eax, [cfg_hz]
+    mov [rdi + 26], ax                       ; rate
     mov word [rdi + 28], 2                   ; nrateEnts (count + one rate)
     mov eax, [screen_w]
     mov [rdi + 32], ax                       ; size: widthInPixels
@@ -9120,7 +9124,8 @@ handle_randr:
     mov word [rdi + 36], X_SCREEN_W_MM       ; mmWidth
     mov word [rdi + 38], X_SCREEN_H_MM       ; mmHeight
     mov word [rdi + 40], 1                   ; nRates for size 0
-    mov word [rdi + 42], 60                  ; the rate
+    mov eax, [cfg_hz]
+    mov [rdi + 42], ax                       ; the rate
     jmp .rr_write
 
 .rr_gamma_zero:
@@ -9203,8 +9208,9 @@ handle_randr:
     mov [rdi + 44], ax                        ; modeInfo.width
     mov eax, [panel_h]
     mov [rdi + 46], ax                        ; modeInfo.height
-    mov dword [rdi + 48], 148500000           ; dotClock
-    mov word [rdi + 56], 2200                 ; hTotal  (refresh ≈ 60)
+    imul eax, [cfg_hz], 2475000               ; 2200 x 1125 x the rate
+    mov [rdi + 48], eax                       ; dotClock
+    mov word [rdi + 56], 2200                 ; hTotal
     mov word [rdi + 64], 1125                 ; vTotal
     mov word [rdi + 66], 7                    ; modeInfo.nameLength
     mov dword [rdi + 72], 'defa'              ; names block: "default"
@@ -9231,7 +9237,8 @@ handle_randr:
     mov [rdi + 52], ax
     mov eax, [panel_h]
     mov [rdi + 54], ax
-    mov dword [rdi + 56], 148500000
+    imul eax, [cfg_hz], 2475000
+    mov [rdi + 56], eax
     mov word [rdi + 64], 2200
     mov word [rdi + 72], 1125
     mov word [rdi + 74], 7                    ; nameLength "default"
@@ -13535,6 +13542,8 @@ read_framerc:
     mov dword [cfg_shake_find], 1             ; shake-to-find on by default
     mov dword [cfg_magnify], 2                ; magnifier zoom factor
     mov dword [cfg_beam], 0                   ; beam-in off
+    mov dword [cfg_hz], 60                    ; clients hear 60 Hz
+    mov dword [cfg_tick_ms], 16
     mov byte [cfg_beam_rain], 0               ; in sparkles
     ; --- locate HOME in envp ---
     mov rsi, [envp]
@@ -13824,7 +13833,7 @@ parse_framerc:
     ; beam = N (ms a new window takes to beam in; 0 = off)
     mov eax, [rsi]
     cmp eax, 'beam'
-    jne .pf_chk_shake
+    jne .pf_chk_refresh
     cmp byte [rsi + 4], '_'
     je .pf_beam_style
     call pf_to_value
@@ -13841,6 +13850,25 @@ parse_framerc:
     cmp byte [rsi], 'r'
     sete al
     mov [cfg_beam_rain], al
+    jmp .pf_next_line
+.pf_chk_refresh:
+    ; refresh = N (the rate clients are told, and the clock tick for GL frames
+    ; where no flip paces them; 30..240, 60 is the default)
+    mov eax, [rsi]
+    cmp eax, 'refr'
+    jne .pf_chk_shake
+    call pf_to_value
+    call pf_parse_dec
+    cmp eax, 30
+    jb .pf_next_line
+    cmp eax, 240
+    ja .pf_next_line
+    mov [cfg_hz], eax
+    mov ecx, eax
+    mov eax, 1000
+    xor edx, edx
+    div ecx
+    mov [cfg_tick_ms], eax
     jmp .pf_next_line
 .pf_chk_shake:
     ; shake_find = N (0 = off; the pointer-wiggle magnifier)
@@ -31920,8 +31948,9 @@ pr_tick_left:
     mov rdx, [pr_tick_due]
     test rdx, rdx
     jnz .ptl_have
-    mov rdx, [pr_last_tick]                  ; 16 ms after the last clock tick,
-    add rdx, 16                              ; not after this wait began: a
+    mov rdx, [pr_last_tick]                  ; one tick after the last clock tick,
+    mov ecx, [cfg_tick_ms]                   ; (16 ms, or what refresh sets),
+    add rdx, rcx                             ; not after this wait began: a
     cmp rdx, rax                             ; client that draws for 4 ms then
     cmovb rdx, rax                           ; got 50 frames a second, not 62
     mov [pr_tick_due], rdx

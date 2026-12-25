@@ -2,7 +2,7 @@
 
 <img src="img/frame.svg" align="left" width="150" height="150">
 
-![Version](https://img.shields.io/badge/version-0.1.68-blue)
+![Version](https://img.shields.io/badge/version-0.1.69-blue)
 ![Phase](https://img.shields.io/badge/phase-4%2F14-yellow)
 ![Assembly](https://img.shields.io/badge/language-x86__64%20Assembly-purple)
 ![License](https://img.shields.io/badge/license-Unlicense-green)
@@ -292,6 +292,7 @@ nightlight = 60            # Mod4+n warmth strength 0..100 (default 60)
 sunlight = 40              # Mod4+b contrast strength 0..100 (default 40)
 shake_find = 1             # wiggle the pointer to briefly enlarge it (0 = off)
 beam = 600                 # ms a new window takes to beam in, in sparkles (0 = off, the default)
+refresh = 120              # the rate programs are told the screen has (30 to 240; 60 is the default)
 beam_style = rain          # the beam as falling green code instead of sparkles
 magnify = 2               # Mod4+z magnifier lens zoom factor 2..8 (default 2)
 cursor_color = ffffff      # cursor fill colour, RRGGBB hex (default ffffff)
