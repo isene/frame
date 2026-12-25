@@ -1107,6 +1107,8 @@ nanosleep_ts:       resq 2
 ; One wide framebuffer spans both outputs side by side; each CRTC scans its
 ; own region via the SETCRTC x offset. screen_w/h describe the whole fb;
 ; panel_w/h and ext_w/h the per-output regions.
+panel_mm_w:         resd 1                 ; the panel's size in mm, as its connector
+panel_mm_h:         resd 1                 ; says; 0 = not known
 panel_w:            resd 1                 ; output-1 (eDP) mode dims
 panel_h:            resd 1
 ext_active:         resb 1                 ; 1 = second output is live
@@ -2180,7 +2182,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.69", 10
+version_str:        db "frame 0.1.70", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -3910,6 +3912,10 @@ do_modeset:
     test eax, eax
     jz .ms_e_no_conn
     mov [drm_chosen_conn], r12d
+    mov eax, [drm_conn_buf + 64]             ; mm_width, mm_height: RandR hands them on
+    mov [panel_mm_w], eax
+    mov eax, [drm_conn_buf + 68]
+    mov [panel_mm_h], eax
 
     ; GETENCODER for connector's encoder_id (drm_conn_buf+44).
     lea rdi, [drm_encoder_buf]
@@ -9285,8 +9291,10 @@ handle_randr:
     mov byte [rdi + 1], 0                     ; status = Success
     mov dword [rdi + 8], 1                    ; timestamp
     mov dword [rdi + 12], RR_CRTC_ID          ; crtc
-    mov dword [rdi + 16], X_SCREEN_W_MM       ; mmWidth
-    mov dword [rdi + 20], X_SCREEN_H_MM       ; mmHeight
+    call out_mm_w
+    mov [rdi + 16], eax                       ; mmWidth
+    call out_mm_h
+    mov [rdi + 20], eax                       ; mmHeight
     mov word [rdi + 26], 1                    ; nCrtcs (connection=Connected at +24)
     mov word [rdi + 28], 1                    ; nModes
     mov word [rdi + 30], 1                    ; nPreferred
@@ -9375,8 +9383,10 @@ handle_randr:
     mov [rdi + 44], ax                        ; width  (pixels)
     mov eax, [panel_h]
     mov [rdi + 46], ax                        ; height (pixels)
-    mov dword [rdi + 48], X_SCREEN_W_MM       ; widthInMillimeters
-    mov dword [rdi + 52], X_SCREEN_H_MM       ; heightInMillimeters
+    call out_mm_w
+    mov [rdi + 48], eax                       ; widthInMillimeters
+    call out_mm_h
+    mov [rdi + 52], eax                       ; heightInMillimeters
     mov dword [rdi + 56], RR_OUTPUT_ID        ; outputs[0]
     cmp byte [ext_active], 0
     je .rr_write
@@ -21617,6 +21627,22 @@ close_grace:
     call bg_grace
 .cg_ret:
     ret
+
+; The panel's size in mm for RandR: the connector's own, else the old made-up one.
+; A program that looks its screen up on the card (WebKit, for the screen's beat)
+; finds it by this size. Only eax changes.
+out_mm_w:
+    mov eax, [panel_mm_w]
+    test eax, eax
+    jnz .r
+    mov eax, X_SCREEN_W_MM
+.r: ret
+out_mm_h:
+    mov eax, [panel_mm_h]
+    test eax, eax
+    jnz .r
+    mov eax, X_SCREEN_H_MM
+.r: ret
 
 now_mono_ms:
     push rcx
