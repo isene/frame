@@ -476,6 +476,19 @@ cfg_cursor_accent:  resd 1                 ; ~/.framerc cursor_accent RRGGBB
 ptr_grab_cursor:    resd 1                 ; GrabPointer's cursor arg (scrot)
 netwm_cm_atom_srv:  resd 1                 ; _NET_WM_CM_S0 (frame = compositor)
 opq_atom:           resd 1                 ; _NET_WM_OPAQUE_REGION
+; Frame sync (framerc frame_sync = 1): see fsync_mark.
+%define FS_MAX 16
+fs_supp_atom:       resd 1                 ; _NET_SUPPORTED
+fs_drawn_atom:      resd 1                 ; _NET_WM_FRAME_DRAWN
+fs_timings_atom:    resd 1                 ; _NET_WM_FRAME_TIMINGS
+fs_ctr_atom:        resd 1                 ; _NET_WM_SYNC_REQUEST_COUNTER
+fs_npend:           resd 1                 ; windows that wait for "drawn"
+fs_pend:            resb FS_MAX * 16       ; window, slot, counter value (8)
+fs_req:             resb 32                ; our own Append to _NET_SUPPORTED
+fs_ev:              resb 32
+fs_ts:              resq 2
+cfg_fsync:          resb 1                 ; frame_sync = 1
+fs_live:            resb 1                 ; the atom was offered: answer
 ; XVideo (mpv --vo=xv). One adaptor, one port.
 xv_port_client:     resd 1                 ; slot holding the port (-1 = free)
 xv_port_draw:       resd 1                 ; drawable the port last drew to
@@ -1324,6 +1337,10 @@ str_framerc:        db "/.framerc", 0
 str_dev_tty0:       db "/dev/tty0", 0
 str_netwm_cm:       db "_NET_WM_CM_S0"      ; compositor-manager selection
 str_opq_region:     db "_NET_WM_OPAQUE_REGION"
+str_fs_supp:        db "_NET_SUPPORTED"
+str_fs_drawn:       db "_NET_WM_FRAME_DRAWN"
+str_fs_timings:     db "_NET_WM_FRAME_TIMINGS"
+str_fs_ctr:         db "_NET_WM_SYNC_REQUEST_COUNTER"
 const_100:          dd 100
 vendor_str:         db "frame"
 
@@ -2182,7 +2199,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.71", 10
+version_str:        db "frame 0.1.72", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -2826,6 +2843,22 @@ _start:
     mov esi, 21
     call atom_create
     mov [opq_atom], eax
+    lea rdi, [str_fs_supp]
+    mov esi, 14
+    call atom_create
+    mov [fs_supp_atom], eax
+    lea rdi, [str_fs_drawn]
+    mov esi, 19
+    call atom_create
+    mov [fs_drawn_atom], eax
+    lea rdi, [str_fs_timings]
+    mov esi, 21
+    call atom_create
+    mov [fs_timings_atom], eax
+    lea rdi, [str_fs_ctr]
+    mov esi, 28
+    call atom_create
+    mov [fs_ctr_atom], eax
     lea rdi, [str_rel_vscroll]
     mov esi, 15
     call atom_create
@@ -5569,8 +5602,9 @@ serve_loop:
     mov edx, 100                             ; a DRM completion event that never
     jmp .sl_poll_go                          ; arrives would otherwise wedge
 .sl_chk_blank:                               ; flip_pending forever = black screen.
-    cmp dword [pr_pend_n], 0                 ; a GL frame waits for its vblank
-    je .sl_chk_blank_idle                    ; and nothing else will flip: tick
+    mov eax, [pr_pend_n]                     ; a GL frame waits for its vblank
+    or eax, [fs_npend]                       ; (or a GTK program for "drawn")
+    jz .sl_chk_blank_idle                    ; and nothing else will flip: tick
     call pr_tick_left                        ; it from the clock instead
     mov edx, eax
     jmp .sl_poll_go
@@ -13025,6 +13059,32 @@ handle_change_property:
     mov esi, [r12 + 8]                       ; atom
     xor edx, edx                             ; state = 0 (NewValue)
     call send_property_notify
+    ; frame_sync: the window manager just listed what it supports. frame
+    ; is the one that knows when a picture is on the screen, so it adds
+    ; _NET_WM_FRAME_DRAWN to that list itself (see fsync_mark).
+    cmp byte [cfg_fsync], 0
+    je .cp_done
+    mov eax, [r12 + 8]
+    cmp eax, [fs_supp_atom]
+    jne .cp_done
+    cmp byte [r12 + 1], 0                    ; Replace only: our own Append
+    jne .cp_done                             ; ends here
+    cmp byte [r12 + 16], 32
+    jne .cp_done
+    lea rsi, [fs_req]
+    mov dword [rsi], 0x00070212              ; ChangeProperty, Append, 7 words
+    mov eax, [r12 + 4]
+    mov [rsi + 4], eax
+    mov eax, [fs_supp_atom]
+    mov [rsi + 8], eax
+    mov dword [rsi + 12], 4                  ; type ATOM
+    mov dword [rsi + 16], 32
+    mov dword [rsi + 20], 1
+    mov eax, [fs_drawn_atom]
+    mov [rsi + 24], eax
+    mov byte [fs_live], 1
+    mov edi, ebx
+    call handle_change_property
 
 .cp_done:
     pop r15
@@ -13553,6 +13613,7 @@ read_framerc:
     mov dword [cfg_magnify], 2                ; magnifier zoom factor
     mov dword [cfg_beam], 0                   ; beam-in off
     mov dword [cfg_hz], 60                    ; clients hear 60 Hz
+    mov byte [cfg_fsync], 0                   ; frame sync off
     mov dword [cfg_tick_ms], 16
     mov byte [cfg_beam_rain], 0               ; in sparkles
     ; --- locate HOME in envp ---
@@ -13939,7 +14000,7 @@ parse_framerc:
     ; anywhere else goes on a spare layer of the panel the same way
     mov eax, [rsi]
     cmp eax, 'dire'
-    jne .pf_chk_blank
+    jne .pf_chk_fsync
     call pf_to_value
     call pf_parse_dec
     cmp eax, 2
@@ -13947,6 +14008,18 @@ parse_framerc:
     mov eax, 2
 .pf_direct_ok:
     mov [cfg_direct], al
+    jmp .pf_next_line
+.pf_chk_fsync:
+    ; frame_sync = 1: tell GTK programs when each picture reached the
+    ; screen, so they draw at the screen's rate and not at 60 (default 0
+    ; while it is new)
+    mov eax, [rsi]
+    cmp eax, 'fram'
+    jne .pf_chk_blank
+    call pf_to_value
+    call pf_parse_dec
+    test eax, eax
+    setnz [cfg_fsync]
     jmp .pf_next_line
 .pf_chk_blank:
     ; blank_timeout = N (seconds of idle before the panel powers off;
@@ -31650,7 +31723,167 @@ dma_pixmap_create:
     ret
 
 ; ============================================================================
-; handle_sync — edi = slot, rsi = req. Only the fence minors do anything.
+; Frame sync (framerc frame_sync = 1).
+;
+; A GTK program draws on a 60-a-second timer of its own unless somebody
+; tells it when each picture reached the screen. The messages for that are
+; _NET_WM_FRAME_DRAWN and _NET_WM_FRAME_TIMINGS, and GTK waits for them
+; only when _NET_WM_FRAME_DRAWN is in the root's _NET_SUPPORTED. frame adds
+; it there (handle_change_property) and answers:
+;
+;   - the program ends a picture by setting the second counter named in its
+;     window's _NET_WM_SYNC_REQUEST_COUNTER to an even value (fsync_mark);
+;   - at the next beat of the screen frame sends both messages, with that
+;     value and the time between two beats (fsync_flush from present_tick);
+;   - when no flip is on its way (the picture changed nothing), the clock
+;     tick for GL frames sends them (pr_tick_check). They are never sent
+;     at once: the program draws its next picture the moment they come,
+;     29,000 pictures a second on a test.
+;
+; A program that got no "drawn" message draws nothing more, so once the
+; atom was offered (fs_live) frame keeps answering until it ends.
+; Cost: nothing at rest; per picture one pass over the properties and two
+; 32-byte messages.
+;
+; fsync_mark — edi = slot, rsi = SetCounter request with an even value.
+; ============================================================================
+fsync_mark:
+    push rbx
+    push r12
+    push r13
+    mov r12d, edi
+    mov r13, rsi
+    mov edx, [rsi + 4]                       ; counter
+    mov esi, [fs_ctr_atom]
+    lea rax, [properties]
+    mov ecx, MAX_PROPERTIES
+.fm_scan:
+    cmp [rax + 4], esi
+    jne .fm_next
+    cmp dword [rax], 0
+    je .fm_next
+    cmp dword [rax + 16], 8                  ; two counters
+    jb .fm_next
+    mov edi, [rax + 20]
+    cmp [property_values + rdi + 4], edx
+    je .fm_hit
+.fm_next:
+    add rax, PROPERTY_REC_SIZE
+    dec ecx
+    jnz .fm_scan
+    jmp .fm_ret                              ; no window names this counter
+.fm_hit:
+    mov ebx, [rax]                           ; window
+.fm_place:
+    xor ecx, ecx
+    mov r8d, -1                              ; first empty entry
+.fm_p:
+    cmp ecx, FS_MAX
+    jae .fm_pd
+    mov eax, ecx
+    shl eax, 4
+    mov edx, [fs_pend + rax]
+    cmp edx, ebx
+    je .fm_put                               ; the window waits already
+    test edx, edx
+    jnz .fm_pn
+    cmp r8d, -1
+    jne .fm_pn
+    mov r8d, eax
+.fm_pn:
+    inc ecx
+    jmp .fm_p
+.fm_pd:
+    mov eax, r8d
+    cmp eax, -1
+    jne .fm_new
+    call fsync_flush                         ; full: answer all, then again
+    jmp .fm_place
+.fm_new:
+    inc dword [fs_npend]
+.fm_put:
+    lea rdi, [fs_pend + rax]
+    mov [rdi], ebx
+    mov [rdi + 4], r12d
+    mov edx, [r13 + 12]
+    mov [rdi + 8], edx                       ; value, low half
+    mov edx, [r13 + 8]
+    mov [rdi + 12], edx                      ; high half
+.fm_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; fsync_flush — send "drawn" and "timings" to every window that waits.
+; The time is CLOCK_MONOTONIC in microseconds.
+; ----------------------------------------------------------------------------
+fsync_flush:
+    cmp dword [fs_npend], 0
+    je .ff_none
+    push rbx
+    push r12
+    push r13
+    mov dword [fs_npend], 0
+    mov eax, SYS_CLOCK_GETTIME
+    mov edi, CLOCK_MONOTONIC
+    lea rsi, [fs_ts]
+    syscall
+    mov rax, [fs_ts + 8]
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    imul r13, [fs_ts], 1000000
+    add r13, rax                             ; now, in microseconds
+    xor ebx, ebx
+.ff_loop:
+    lea r12, [fs_pend + rbx]
+    cmp dword [r12], 0
+    je .ff_next
+    mov eax, [r12 + 4]
+    call client_meta_addr
+    cmp dword [rax], 0                       ; the program left meanwhile
+    jle .ff_clear
+    lea rdi, [fs_ev]
+    mov dword [rdi], 0x00002021              ; ClientMessage, format 32
+    mov eax, [r12]
+    mov [rdi + 4], eax
+    mov eax, [fs_drawn_atom]
+    mov [rdi + 8], eax
+    mov rax, [r12 + 8]
+    mov [rdi + 12], rax                      ; the counter's value
+    mov [rdi + 20], r13                      ; when
+    mov dword [rdi + 28], 0
+    mov edi, [r12 + 4]
+    lea rsi, [fs_ev]
+    call send_event_to_slot
+    lea rdi, [fs_ev]
+    mov eax, [fs_timings_atom]
+    mov [rdi + 8], eax
+    mov dword [rdi + 20], 1                  ; on the screen right after
+    mov eax, 1000000
+    xor edx, edx
+    div dword [cfg_hz]
+    mov [rdi + 24], eax                      ; microseconds between two beats
+    mov edi, [r12 + 4]
+    lea rsi, [fs_ev]
+    call send_event_to_slot
+.ff_clear:
+    mov dword [r12], 0
+.ff_next:
+    add ebx, 16
+    cmp ebx, FS_MAX * 16
+    jb .ff_loop
+    pop r13
+    pop r12
+    pop rbx
+.ff_none:
+    ret
+
+; ============================================================================
+; handle_sync — edi = slot, rsi = req. The fence minors, and SetCounter for
+; frame sync.
 ; ============================================================================
 handle_sync:
     push rbx
@@ -31668,6 +31901,8 @@ handle_sync:
     je .sy_destroy
     cmp eax, 18
     je .sy_query
+    cmp eax, 3                               ; SetCounter
+    je .sy_set
     cmp eax, 1                               ; ListSystemCounters
     je .sy_unimpl
     cmp eax, 5                               ; QueryCounter
@@ -31738,6 +31973,16 @@ handle_sync:
     pop rcx
     mov [rdi + 8], cl                        ; triggered
     call reply_send
+    jmp .sy_done
+
+.sy_set:                                     ; +4 counter +8 high +12 low
+    cmp byte [fs_live], 0
+    je .sy_done
+    test byte [r12 + 12], 1                  ; odd: that picture is not done
+    jnz .sy_done
+    mov edi, ebx
+    mov rsi, r12
+    call fsync_mark
     jmp .sy_done
 
 .sy_unimpl:
@@ -31930,6 +32175,7 @@ handle_present:
 present_tick:
     mov qword [pr_tick_due], 0               ; the next wait gets a new deadline
     inc qword [pr_msc]
+    call fsync_flush                         ; GTK programs: a beat passed
     cmp dword [pr_pend_n], 0
     je .pt_ret
     push rbx
@@ -31993,8 +32239,9 @@ pr_tick_left:
     ret
 
 pr_tick_check:
-    cmp dword [pr_pend_n], 0
-    je .ptc_ret
+    mov eax, [pr_pend_n]
+    or eax, [fs_npend]
+    jz .ptc_ret
     cmp byte [flip_pending], 0               ; a flip in flight ticks them
     jne .ptc_ret
     cmp qword [pr_tick_due], 0
