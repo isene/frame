@@ -38,6 +38,7 @@ gcc -O1 -o "$T/print-grab" "$here/print-grab.c" -lX11 || exit 1
 gcc -O1 -o "$T/dri3-copy" "$here/dri3-copy.c" -lxcb -l:libxcb-dri3.so.0 || exit 1
 gcc -O1 -o "$T/close-flash" "$here/close-flash.c" -lX11 || exit 1
 gcc -O1 -o "$T/xi-devices" "$here/xi-devices.c" -lXi -lX11 || exit 1
+gcc -O1 -o "$T/borrow" "$here/borrow.c" -lxcb -l:libxcb-dri3.so.0 -l:libxcb-present.so.0 || exit 1
 gcc -O1 -o "$T/layer" "$here/layer.c" -lxcb -l:libxcb-dri3.so.0 -l:libxcb-present.so.0 -l:libxcb-shm.so.0 || exit 1
 mkfifo "$T/pad"
 printf 'keymap = no\ndirect_scanout = 2\n' > "$T/home/.framerc"   # caps-lock types AltGr+e = euro sign
@@ -217,6 +218,21 @@ is "one of each under the two main devices" "$("$T/xi-devices")" "devices 4, mic
 # would fail every check after it.
 echo "== v0.1.59: a copy into a GL client's buffer lands there"
 is "CopyArea into a DRI3 pixmap fills the client's buffer" "$("$T/dri3-copy")" "copy: ff8000"
+
+# borrow = 1 shows a GL window from the program's own buffer. It needs
+# direct_scanout = 0, so it gets a frame of its own.
+echo "== v0.1.74: borrow = 1 shows a GL window from the program's buffer"
+mkdir "$T/home3"
+printf 'keymap = no\nborrow = 1\n' > "$T/home3/.framerc"
+D3=$((D + 1)); while [ -e /tmp/.X11-unix/X$D3 ]; do D3=$((D3 + 1)); done
+HOME=$T/home3 "$FRAME" $D3 --fbtest --noinput 2> "$T/frame3.log" &
+F3PID=$!
+for _ in {1..25}; do [ -S /tmp/.X11-unix/X$D3 ] && break; sleep 0.2; done
+is "a buffer comes back when the next one is shown, and each way out leaves the picture" \
+   "$(DISPLAY=:$D3 "$T/borrow")" \
+   "first 00ff00 back 0, next ffff00 back 1 0, resized ffff00 back 1, plain 0000ff back 1, freed ff0000 back 0, new window ffff00 back 2"
+is "that frame is still up" "$(kill -0 $F3PID 2>/dev/null && echo up)" "up"
+kill $F3PID 2>/dev/null; rm -f /tmp/.X11-unix/X$D3
 
 echo
 if [ $fails -eq 0 ]; then echo "frame tests: all good"; else echo "frame tests: $fails failed"; fi

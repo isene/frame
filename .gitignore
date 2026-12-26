@@ -25,3 +25,4 @@ pkgroot/
 !/test/regrab.c
 !/test/close-flash.c
 !/test/xi-devices.c
+!/test/borrow.c

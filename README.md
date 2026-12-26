@@ -2,7 +2,7 @@
 
 <img src="img/frame.svg" align="left" width="150" height="150">
 
-![Version](https://img.shields.io/badge/version-0.1.73-blue)
+![Version](https://img.shields.io/badge/version-0.1.74-blue)
 ![Phase](https://img.shields.io/badge/phase-4%2F14-yellow)
 ![Assembly](https://img.shields.io/badge/language-x86__64%20Assembly-purple)
 ![License](https://img.shields.io/badge/license-Unlicense-green)
@@ -303,6 +303,7 @@ blank_timeout = 600        # idle seconds before the panel powers off (0 = never
 blank_key = Mod4+Escape    # hotkey that powers the panel off NOW (none = off)
 direct_scanout = 1         # GL windows go to the panel uncopied: 1 full panel, 2 tiles too (default 0)
 frame_sync = 1             # GTK programs draw at the screen's rate, not at 60 (default 0)
+borrow = 1                 # a GL window is shown from the program's buffer, one copy less (default 0)
 ```
 
 `keymap`: `us` (the default, or no file) is the standard US layout. `no`
@@ -405,6 +406,15 @@ own unless it is told when each picture reached the screen. With this key
 frame tells it (the `_NET_WM_FRAME_DRAWN` messages), so GTK programs and
 the pages in a WebKit browser follow the `refresh` rate. A GTK 4 test
 window went from 60 to 120 pictures a second. It costs nothing at rest.
+
+`borrow = 1`: frame copies each picture of a GL window into the window's
+own memory, and from there to the screen. With this key the window is
+shown from the program's buffer and the first copy is gone. frame keeps
+that buffer until the next picture has come, as a panel flip would. It is
+for a panel where `direct_scanout` cannot work, and it needs
+`direct_scanout = 0`. One window at a time borrows; the rest are copied
+as before. Under a 1600 x 1000 GL window at 120 pictures a second frame
+used 35% less CPU.
 
 `direct_scanout = 2` does the same for a GL window that does not fill the
 panel, such as a browser in a tile. Its buffers go on a spare layer of the

@@ -1206,6 +1206,14 @@ comp_px_fill:       resq 1               ; pixels blitted / bg-filled /
 comp_px_flush:      resq 1               ; bytes cache-flushed since start
 ; Direct scanout (framerc direct_scanout = 1): see ds_hold.
 cfg_direct:         resb 1               ; direct_scanout = 1
+cfg_borrow:         resb 1               ; borrow = 1
+br_try:             resb 1               ; present_execute: this copy may borrow
+br_took:            resb 1               ; present_copy: it did
+br_quiet:           resb 1               ; br_restore: no IdleNotify
+br_win:             resd 1               ; the window shown from a program's
+br_miss:            resd 1               ; buffer (0 none); other windows' tries
+br_own:             resq 1               ; that window's own picture memory
+br_rec:             resb DS_REC          ; the buffer it shows, as ds_front
 ds_off:             resb 1               ; the kernel refused a direct flip:
                                          ; off until frame restarts
 ds_leave_req:       resb 1               ; ds_win's newest picture is in its
@@ -2199,7 +2207,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.73", 10
+version_str:        db "frame 0.1.74", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -11669,6 +11677,10 @@ window_destroy:
     mov byte [comp_dirty], 1                 ; cascade-killed mapped children
                                              ; must trigger a composite too
 .wd_kill_free:
+    push rdi
+    mov rdi, r13
+    call br_win_gone                         ; a borrowed buffer is not ours
+    pop rdi                                  ; to unmap
     ; Free the backing buffer if one was mmap'd.
     cmp byte [r13 + 31], 0
     je .wd_kill_clear
@@ -12571,6 +12583,10 @@ handle_configure_window:
     ; overlap in. Dropping the backing outright (old behaviour) let the
     ; WALLPAPER shine through every re-tiled window until its client
     ; repainted — a background flash on each new-window launch.
+    push rdi
+    mov rdi, r13
+    call br_win_back                         ; its own memory first
+    pop rdi
     cmp byte [r13 + 31], 0
     je .cfgw_recomp
     movzx eax, word [r13 + 40]               ; backing_w
@@ -14010,6 +14026,18 @@ parse_framerc:
     mov [cfg_direct], al
     jmp .pf_next_line
 .pf_chk_fsync:
+    ; borrow = 1: a GL window is shown from the program's own buffer, not
+    ; from a copy of it. frame keeps that buffer until the next one comes.
+    ; One window at a time, and only with direct_scanout = 0 (default 0)
+    mov eax, [rsi]
+    cmp eax, 'borr'
+    jne .pf_chk_fsync2
+    call pf_to_value
+    call pf_parse_dec
+    test eax, eax
+    setnz [cfg_borrow]
+    jmp .pf_next_line
+.pf_chk_fsync2:
     ; frame_sync = 1: tell GTK programs when each picture reached the
     ; screen, so they draw at the screen's rate and not at 60 (default 0
     ; while it is new)
@@ -22687,6 +22715,8 @@ window_ensure_backing:
     mov rax, [rbx + 32]                      ; already good
     jmp .web_done
 .web_realloc:
+    mov rdi, rbx
+    call br_win_back                         ; its own memory first
     mov rax, SYS_MUNMAP
     mov rdi, [rbx + 32]
     movzx esi, word [rbx + 40]
@@ -30997,6 +31027,7 @@ cl_fd_flush:                                 ; edi = slot: close what is queued
 pixmap_release:
     push r12
     mov r12, rdi
+    call br_pixmap_gone                      ; a window may show this buffer
     mov rax, rdi
     lea rcx, [pixmaps]
     sub rax, rcx
@@ -32295,12 +32326,15 @@ present_execute:
     mov r15d, r8d
     push r9
     cmp byte [cfg_direct], 0                 ; straight to the panel?
-    je .pe_copy
+    je .pe_borrow
     call ds_hold                             ; (arguments still as received)
     test eax, eax
     jz .pe_copy
     pop r9
     jmp .pe_ret
+.pe_borrow:
+    mov al, [cfg_borrow]
+    mov [br_try], al
 .pe_copy:
     mov r9, [rsp]
     mov esi, r12d
@@ -32310,6 +32344,33 @@ present_execute:
     mov r8d, r9d
     call present_copy
     pop r9
+    cmp byte [br_took], 0
+    je .pe_plain
+    mov byte [br_took], 0                    ; the window shows this buffer
+    mov ecx, [br_rec]                        ; itself: the one it showed
+    test ecx, ecx                            ; before goes back to its program,
+    jz .pe_keep                              ; this one stays with frame
+    cmp ecx, r14d
+    je .pe_keep
+    mov edi, [br_rec + 4]
+    mov esi, [br_rec + 8]
+    mov edx, [br_rec + 12]
+    mov r8d, [br_rec + 16]
+    call present_idle
+.pe_keep:
+    mov [br_rec], r14d
+    mov [br_rec + 4], ebx
+    mov [br_rec + 8], r12d
+    mov [br_rec + 12], r13d
+    mov [br_rec + 16], r15d
+    mov edi, ebx
+    mov esi, r12d
+    mov edx, r13d
+    mov r8d, r15d
+    xor ecx, ecx
+    call present_send_complete
+    jmp .pe_ret
+.pe_plain:
     mov edi, ebx
     mov esi, r12d
     mov edx, r13d
@@ -32386,6 +32447,10 @@ present_copy:
     push r15
     push rbp
     sub rsp, 32
+    mov al, [br_try]
+    mov byte [br_try], 0
+    mov [rsp + 25], al                       ; this copy may borrow
+    mov byte [rsp + 24], 0                   ; and does
     mov r12d, esi
     mov r13d, edx
     mov r14d, ecx
@@ -32435,6 +32500,41 @@ present_copy:
     lea rax, [rax + rax*2]
     lea r10, [px_dma + rax*8]
     mov [rsp + 8], r10
+    ; borrow = 1: a dma-buf picture that covers the window exactly is not
+    ; copied. The window's picture pointer moves to the buffer (below), and
+    ; the rows are only compared, for the damage.
+    mov eax, [rbp]
+    cmp byte [rsp + 25], 0
+    je .pcp_nb
+    cmp qword [r10], 0
+    je .pcp_nb
+    mov ecx, r14d
+    or ecx, r15d
+    jnz .pcp_nb
+    movzx ecx, word [rbx + 4]
+    cmp cx, [rbp + 40]
+    jne .pcp_nb
+    movzx ecx, word [rbx + 6]
+    cmp cx, [rbp + 42]
+    jne .pcp_nb
+    mov ecx, [br_win]
+    test ecx, ecx
+    jz .pcp_b_ok
+    cmp ecx, eax
+    je .pcp_b_ok
+    inc dword [br_miss]                      ; another window borrows: take
+    cmp dword [br_miss], 60                  ; over once that one has been
+    jb .pcp_b_done                           ; passed 60 times
+    call br_restore
+.pcp_b_ok:
+    mov byte [rsp + 24], 1
+    jmp .pcp_b_done
+.pcp_nb:
+    cmp eax, [br_win]                        ; a plain copy into the borrowing
+    jne .pcp_b_done                          ; window: its own memory first
+    call br_restore
+.pcp_b_done:
+    mov r10, [rsp + 8]
     cmp qword [r10], 0
     je .pcp_copy
     mov qword [dma_sync], DMA_BUF_SYNC_READ  ; START | READ
@@ -32473,6 +32573,8 @@ present_copy:
     sub eax, r12d
     inc eax
     mov [rsp + 16], eax
+    cmp byte [rsp + 24], 0
+    jne .pcp_rows_done                       ; borrowed: no copy
     mov r10d, r12d                           ; row
 .pcp_row:
     cmp r10d, r13d
@@ -32505,6 +32607,20 @@ present_copy:
     mov eax, SYS_IOCTL
     syscall
 .pcp_damage:
+    cmp byte [rsp + 24], 0
+    je .pcp_dmg
+    cmp dword [br_win], 0
+    jne .pcp_swap
+    mov rax, [rbp + 32]                      ; first time: keep the window's
+    mov [br_own], rax                        ; own memory for later
+    mov eax, [rbp]
+    mov [br_win], eax
+.pcp_swap:
+    mov rax, [rbx + 16]
+    mov [rbp + 32], rax
+    mov dword [br_miss], 0
+    mov byte [br_took], 1
+.pcp_dmg:
     mov r8d, [rsp + 16]                      ; band height
     test r8d, r8d
     jz .pcp_done
@@ -32522,6 +32638,100 @@ present_copy:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; borrow = 1. br_win_back — rdi = window record. If the window is shown from
+; a program's buffer, it gets its own memory back with the picture in it,
+; and the program gets its buffer back (IdleNotify). Called before anything
+; frees or resizes a window's picture memory. br_win_gone is the same with
+; no word to the program (its window is going). br_pixmap_gone — rdi =
+; pixmap record about to be freed. All three keep every register.
+; ----------------------------------------------------------------------------
+br_win_gone:
+    mov byte [br_quiet], 1
+br_win_back:
+    push rax
+    mov eax, [rdi]
+    test eax, eax
+    jz .bwb_no
+    cmp eax, [br_win]
+    jne .bwb_no
+    call br_restore
+.bwb_no:
+    mov byte [br_quiet], 0
+    pop rax
+    ret
+
+br_pixmap_gone:
+    push rax
+    cmp dword [br_win], 0
+    je .bpg_no
+    mov eax, [rdi]
+    test eax, eax
+    jz .bpg_no
+    cmp eax, [br_rec]
+    jne .bpg_no
+    mov byte [br_quiet], 1
+    call br_restore
+    mov byte [br_quiet], 0
+.bpg_no:
+    pop rax
+    ret
+
+br_restore:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov edi, [br_win]
+    call window_lookup
+    test rax, rax
+    jz .brs_idle
+    mov r8, rax
+    mov rsi, [r8 + 32]
+    mov rdi, [br_own]
+    cmp rsi, rdi
+    je .brs_idle
+    movzx ecx, word [r8 + 40]
+    movzx edx, word [r8 + 42]
+    imul ecx, edx
+    rep movsd
+    mov rax, [br_own]
+    mov [r8 + 32], rax
+.brs_idle:
+    cmp byte [br_quiet], 0
+    jne .brs_zero
+    mov ecx, [br_rec]
+    test ecx, ecx
+    jz .brs_zero
+    mov edi, [br_rec + 4]
+    mov esi, [br_rec + 8]
+    mov edx, [br_rec + 12]
+    mov r8d, [br_rec + 16]
+    call present_idle
+.brs_zero:
+    xor eax, eax
+    mov [br_rec], rax
+    mov [br_rec + 8], rax
+    mov [br_rec + 16], rax
+    mov [br_win], eax
+    mov [br_miss], eax
+    mov [br_own], rax
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
     ret
 
 ; ============================================================================
