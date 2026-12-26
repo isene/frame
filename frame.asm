@@ -421,7 +421,7 @@ cfg_shake_find:     resd 1                 ; 0 = off
 ; Off, the only cost is one test at a window's first paint.
 cfg_beam:           resd 1                 ; ms, 0 = off
 cfg_hz:             resd 1                 ; ~/.framerc refresh: the rate clients are told
-cfg_tick_ms:        resd 1                 ; 1000 / cfg_hz: the clock tick for GL frames
+cfg_tick_us:        resd 1                 ; 1000000 / cfg_hz: the clock tick for GL frames
 beam_win:           resd 1                 ; the window beaming in (0 = none)
 beam_start:         resq 1                 ; now_mono_ms when it began
 beam_s:             resd 1                 ; this frame's threshold (beam_row)
@@ -1295,9 +1295,9 @@ pr_subs:            resb PR_SUB_MAX * 16
 pr_pend:            resb PR_PEND_MAX * 32
 pr_pend_n:          resd 1               ; live entries (cold-path gate)
 pr_msc:             resq 1               ; frame counter handed to GL clients
-pr_tick_due:        resq 1               ; monotonic ms when waiting GL frames
+pr_tick_due:        resq 1               ; monotonic us when waiting GL frames
                                          ; get a clock vblank; 0 = not set
-pr_last_tick:       resq 1               ; mono ms of the last tick
+pr_last_tick:       resq 1               ; mono us of the last tick
 pr_evbuf:           resb 40              ; Present GenericEvent scratch
 dma_sync:           resq 1               ; struct dma_buf_sync { u64 flags }
 root_prop_sel:      resb MAX_CLIENTS     ; 1 = client selected PropertyChange on root
@@ -2199,7 +2199,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.72", 10
+version_str:        db "frame 0.1.73", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -13614,7 +13614,7 @@ read_framerc:
     mov dword [cfg_beam], 0                   ; beam-in off
     mov dword [cfg_hz], 60                    ; clients hear 60 Hz
     mov byte [cfg_fsync], 0                   ; frame sync off
-    mov dword [cfg_tick_ms], 16
+    mov dword [cfg_tick_us], 16667
     mov byte [cfg_beam_rain], 0               ; in sparkles
     ; --- locate HOME in envp ---
     mov rsi, [envp]
@@ -13936,10 +13936,10 @@ parse_framerc:
     ja .pf_next_line
     mov [cfg_hz], eax
     mov ecx, eax
-    mov eax, 1000
+    mov eax, 1000000
     xor edx, edx
     div ecx
-    mov [cfg_tick_ms], eax
+    mov [cfg_tick_us], eax
     jmp .pf_next_line
 .pf_chk_shake:
     ; shake_find = N (0 = off; the pointer-wiggle magnifier)
@@ -21720,6 +21720,21 @@ out_mm_h:
     jnz .r
     mov eax, X_SCREEN_H_MM
 .r: ret
+
+now_mono_us:                                 ; rax = CLOCK_MONOTONIC in microseconds
+    push rcx
+    mov rax, SYS_CLOCK_GETTIME
+    mov edi, CLOCK_MONOTONIC
+    lea rsi, [mono_ts]
+    syscall
+    mov rax, [mono_ts + 8]
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    imul rcx, [mono_ts], 1000000
+    add rax, rcx
+    pop rcx
+    ret
 
 now_mono_ms:
     push rcx
@@ -32220,22 +32235,26 @@ present_tick:
 ; pr_tick_check — after any wakeup: tick them once that deadline has passed.
 ; ----------------------------------------------------------------------------
 pr_tick_left:
-    call now_mono_ms
+    call now_mono_us
     mov rdx, [pr_tick_due]
     test rdx, rdx
     jnz .ptl_have
     mov rdx, [pr_last_tick]                  ; one tick after the last clock tick,
-    mov ecx, [cfg_tick_ms]                   ; (16 ms, or what refresh sets),
+    mov ecx, [cfg_tick_us]                   ; (16.7 ms, or what refresh sets),
     add rdx, rcx                             ; not after this wait began: a
     cmp rdx, rax                             ; client that draws for 4 ms then
     cmovb rdx, rax                           ; got 50 frames a second, not 62
     mov [pr_tick_due], rdx
 .ptl_have:
     sub rdx, rax
-    jg .ptl_ret
-    xor edx, edx                             ; already due: poll returns at once
-.ptl_ret:
-    mov eax, edx
+    jg .ptl_ms
+    xor eax, eax                             ; already due: poll returns at once
+    ret
+.ptl_ms:
+    lea rax, [rdx + 999]                     ; poll counts in ms: round up, so
+    xor edx, edx                             ; the wakeup is never too early
+    mov ecx, 1000
+    div rcx
     ret
 
 pr_tick_check:
@@ -32246,10 +32265,15 @@ pr_tick_check:
     jne .ptc_ret
     cmp qword [pr_tick_due], 0
     je pr_tick_left                          ; no deadline yet: start one
-    call now_mono_ms
-    cmp rax, [pr_tick_due]
+    call now_mono_us
+    mov rdx, [pr_tick_due]
+    cmp rax, rdx
     jb .ptc_ret
-    mov [pr_last_tick], rax
+    mov ecx, [cfg_tick_us]                   ; the tick counts from when it was
+    add rcx, rdx                             ; due, not from when poll woke: a
+    cmp rax, rcx                             ; wakeup up to 1 ms late made 120
+    cmovb rax, rdx                           ; into 123 a second. More than one
+    mov [pr_last_tick], rax                  ; tick late: start anew from now.
     call present_tick
 .ptc_ret:
     ret
