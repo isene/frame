@@ -1206,6 +1206,7 @@ comp_px_fill:       resq 1               ; pixels blitted / bg-filled /
 comp_px_flush:      resq 1               ; bytes cache-flushed since start
 ; Direct scanout (framerc direct_scanout = 1): see ds_hold.
 cfg_direct:         resb 1               ; direct_scanout = 1
+cfg_noflush:        resb 1               ; flush = 0
 cfg_borrow:         resb 1               ; borrow = 1
 br_try:             resb 1               ; present_execute: this copy may borrow
 br_took:            resb 1               ; present_copy: it did
@@ -2207,7 +2208,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.75", 10
+version_str:        db "frame 0.1.76", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -14043,11 +14044,24 @@ parse_framerc:
     ; while it is new)
     mov eax, [rsi]
     cmp eax, 'fram'
-    jne .pf_chk_blank
+    jne .pf_chk_flush
     call pf_to_value
     call pf_parse_dec
     test eax, eax
     setnz [cfg_fsync]
+    jmp .pf_next_line
+.pf_chk_flush:
+    ; flush = 0: the screen buffer is not written back to memory after a
+    ; paint. Only for a system that shows it by copying it with the CPU
+    ; (Brix OS): a display chip that reads it would show old pixels.
+    ; (default 1)
+    mov eax, [rsi]
+    cmp eax, 'flus'
+    jne .pf_chk_blank
+    call pf_to_value
+    call pf_parse_dec
+    test eax, eax
+    setz [cfg_noflush]
     jmp .pf_next_line
 .pf_chk_blank:
     ; blank_timeout = N (seconds of idle before the panel powers off;
@@ -20609,6 +20623,8 @@ detect_flush_kind:
 ; clflushopt pipelines, and clwb also keeps the lines cached for the next
 ; frame's read-modify-write.
 flush_lines:
+    cmp byte [cfg_noflush], 0
+    jne .fl_none
     cmp byte [flush_kind], 2
     je .fl_clwb
     cmp byte [flush_kind], 1
@@ -20630,6 +20646,7 @@ flush_lines:
     add rdi, 64
     sub rcx, 64
     ja .fl_clwb
+.fl_none:
     ret
 
 recomposite_screen:

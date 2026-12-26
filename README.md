@@ -2,7 +2,7 @@
 
 <img src="img/frame.svg" align="left" width="150" height="150">
 
-![Version](https://img.shields.io/badge/version-0.1.75-blue)
+![Version](https://img.shields.io/badge/version-0.1.76-blue)
 ![Phase](https://img.shields.io/badge/phase-4%2F14-yellow)
 ![Assembly](https://img.shields.io/badge/language-x86__64%20Assembly-purple)
 ![License](https://img.shields.io/badge/license-Unlicense-green)
@@ -304,6 +304,7 @@ blank_key = Mod4+Escape    # hotkey that powers the panel off NOW (none = off)
 direct_scanout = 1         # GL windows go to the panel uncopied: 1 full panel, 2 tiles too (default 0)
 frame_sync = 1             # GTK programs draw at the screen's rate, not at 60 (default 0)
 borrow = 1                 # a GL window is shown from the program's buffer, one copy less (default 0)
+flush = 0                  # the screen buffer is not written back to memory after a paint (default 1)
 ```
 
 `keymap`: `us` (the default, or no file) is the standard US layout. `no`
@@ -415,6 +416,12 @@ for a panel where `direct_scanout` cannot work, and it needs
 `direct_scanout = 0`. One window at a time borrows; the rest are copied
 as before. Under a 1600 x 1000 GL window at 120 pictures a second frame
 used 35% less CPU.
+
+`flush = 0`: after a paint frame writes the changed lines of the screen
+buffer from the CPU's cache back to memory, since a display chip reads
+memory and would show old pixels. A system that shows the buffer by
+copying it with the CPU (Brix OS) needs no such step, and a full picture
+took 1.43 ms there against 1.71. Leave it at 1 on Linux.
 
 `direct_scanout = 2` does the same for a GL window that does not fill the
 panel, such as a browser in a tile. Its buffers go on a spare layer of the

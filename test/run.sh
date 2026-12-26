@@ -228,7 +228,7 @@ is "540 windows of 250 to 327 pixels at x 0 to 19" "$("$T/wide-rows")" "rows: 54
 # direct_scanout = 0, so it gets a frame of its own.
 echo "== v0.1.74: borrow = 1 shows a GL window from the program's buffer"
 mkdir "$T/home3"
-printf 'keymap = no\nborrow = 1\n' > "$T/home3/.framerc"
+printf 'keymap = no\nborrow = 1\nflush = 0\n' > "$T/home3/.framerc"
 D3=$((D + 1)); while [ -e /tmp/.X11-unix/X$D3 ]; do D3=$((D3 + 1)); done
 HOME=$T/home3 "$FRAME" $D3 --fbtest --noinput 2> "$T/frame3.log" &
 F3PID=$!
@@ -236,6 +236,8 @@ for _ in {1..25}; do [ -S /tmp/.X11-unix/X$D3 ] && break; sleep 0.2; done
 is "a buffer comes back when the next one is shown, and each way out leaves the picture" \
    "$(DISPLAY=:$D3 "$T/borrow")" \
    "first 00ff00 back 0, next ffff00 back 1 0, resized ffff00 back 1, plain 0000ff back 1, freed ff0000 back 0, new window ffff00 back 2"
+# flush = 0 on this frame: what a program reads back is still what it drew.
+is "flush = 0: wide and narrow rows read back right" "$(DISPLAY=:$D3 "$T/wide-rows")" "rows: 540 cases, 0 wrong"
 is "that frame is still up" "$(kill -0 $F3PID 2>/dev/null && echo up)" "up"
 kill $F3PID 2>/dev/null; rm -f /tmp/.X11-unix/X$D3
 
