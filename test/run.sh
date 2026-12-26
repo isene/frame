@@ -38,6 +38,7 @@ gcc -O1 -o "$T/print-grab" "$here/print-grab.c" -lX11 || exit 1
 gcc -O1 -o "$T/dri3-copy" "$here/dri3-copy.c" -lxcb -l:libxcb-dri3.so.0 || exit 1
 gcc -O1 -o "$T/close-flash" "$here/close-flash.c" -lX11 || exit 1
 gcc -O1 -o "$T/xi-devices" "$here/xi-devices.c" -lXi -lX11 || exit 1
+gcc -O1 -o "$T/wide-rows" "$here/wide-rows.c" -lxcb || exit 1
 gcc -O1 -o "$T/borrow" "$here/borrow.c" -lxcb -l:libxcb-dri3.so.0 -l:libxcb-present.so.0 || exit 1
 gcc -O1 -o "$T/layer" "$here/layer.c" -lxcb -l:libxcb-dri3.so.0 -l:libxcb-present.so.0 -l:libxcb-shm.so.0 || exit 1
 mkfifo "$T/pad"
@@ -218,6 +219,10 @@ is "one of each under the two main devices" "$("$T/xi-devices")" "devices 4, mic
 # would fail every check after it.
 echo "== v0.1.59: a copy into a GL client's buffer lands there"
 is "CopyArea into a DRI3 pixmap fills the client's buffer" "$("$T/dri3-copy")" "copy: ff8000"
+
+# Rows of 256 pixels and more go to the screen buffer with streaming stores.
+echo "== v0.1.75: wide rows reach the screen as sent, at any start and width"
+is "540 windows of 250 to 327 pixels at x 0 to 19" "$("$T/wide-rows")" "rows: 540 cases, 0 wrong"
 
 # borrow = 1 shows a GL window from the program's own buffer. It needs
 # direct_scanout = 0, so it gets a frame of its own.

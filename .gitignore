@@ -26,3 +26,4 @@ pkgroot/
 !/test/close-flash.c
 !/test/xi-devices.c
 !/test/borrow.c
+!/test/wide-rows.c

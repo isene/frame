@@ -2207,7 +2207,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.74", 10
+version_str:        db "frame 0.1.75", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -24706,6 +24706,36 @@ blit_window:
     add [comp_px_blit], rcx                 ; PERF counter
     cmp byte [rsp + 56], 0
     jne .bw_special
+    cmp ecx, 256                            ; a wide row to the screen buffer
+    jb .bw_plain                            ; goes past the cache: rep movsd
+    mov rax, [drm_dumb_addr]                ; reads each line in first, and the
+    cmp rax, [comp_scratch]                 ; flush then writes it out again.
+    je .bw_plain                            ; The caller's flush and sfence stay
+    mov eax, edi
+    neg eax
+    and eax, 63
+    shr eax, 2                              ; pixels up to a full cache line
+    sub ecx, eax
+    mov edx, ecx
+    mov ecx, eax
+    rep movsd
+    mov ecx, edx
+    shr edx, 4                              ; full lines
+    and ecx, 15                             ; and the pixels after them
+.bw_stream:
+    movdqu xmm0, [rsi]
+    movdqu xmm1, [rsi + 16]
+    movdqu xmm2, [rsi + 32]
+    movdqu xmm3, [rsi + 48]
+    movntdq [rdi], xmm0
+    movntdq [rdi + 16], xmm1
+    movntdq [rdi + 32], xmm2
+    movntdq [rdi + 48], xmm3
+    add rsi, 64
+    add rdi, 64
+    dec edx
+    jnz .bw_stream
+.bw_plain:
     rep movsd
 .bw_row_next:
     inc r12d
