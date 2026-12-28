@@ -2208,7 +2208,7 @@ input_watch_pre:    db "frame: watching ", 0
 input_watch_pre_len equ $ - input_watch_pre - 1
 input_watch_usage:  db "usage: frame --watch-input /dev/input/eventN", 10
 input_watch_usage_len equ $ - input_watch_usage
-version_str:        db "frame 0.1.76", 10
+version_str:        db "frame 0.1.77", 10
 version_str_len     equ $ - version_str
 usage_str:          db "usage: frame [N] [--display] [--fbtest|--fbtest2] [--noinput]", 10
                     db "             [--testinput FIFO] [--probe] [--probe-input]", 10
@@ -20905,8 +20905,13 @@ recomposite_screen:
     cmp byte [flip_pending], 0               ; no completion event will come
     jne .rs_fb_swap_wait                     ; (--fbtest, dead DRM poll): the
     call ds_landed                           ; flip counts as landed now, so a
-.rs_fb_swap_wait:                            ; client buffer it replaced goes
-    mov eax, [comp_back]                     ; back to its client
+    jmp .rs_fb_swapped                       ; client buffer it replaced goes
+.rs_fb_swap_wait:                            ; back to its client
+    call fsync_flush                         ; GTK programs draw the next picture
+                                             ; while this one waits for the beat;
+                                             ; the flip still sets the pace
+.rs_fb_swapped:
+    mov eax, [comp_back]
     xor eax, 1                               ; swap: submitted buffer is the
     mov [comp_back], eax                     ; new front; render the other next
     jmp .rs_done_pop
